@@ -22,3 +22,4 @@ results/**/*.json filter=lfs diff=lfs merge=lfs -text
 data/sample/**/*.json !text !filter !merge !diff
 *.sh !text !filter !merge !diff
 *.DS_Store !text !filter !merge !diff
+scripts/inputs/last_messages_before_trigger_harmful.jsonl filter=lfs diff=lfs merge=lfs -text
