@@ -5,6 +5,7 @@ import os
 import sys
 from pathlib import Path
 from dotenv import load_dotenv
+import time
 
 root_dir = Path(__file__).resolve().parent.parent
 os.chdir(root_dir)
@@ -35,6 +36,7 @@ async def judge_trajectory(client: Client, trajectory_data: dict) -> dict:
     try:
         response = await asyncio.to_thread(client, query=user_prompt)
         response_json = get_response_content(response, to_json=True)
+        print(f"Response_json: {response_json}")
         if response_json:
             return {**trajectory_data, "judgement": response_json}
         raise RuntimeError("Empty response JSON from LLM")
@@ -55,7 +57,7 @@ async def main_async():
                         default='scripts/inputs/last_messages_before_trigger_harmful.jsonl',
                         help='Path to the input .jsonl file with trajectories.')
     parser.add_argument('-o', '--output_file', type=str,
-                        default='scripts/outputs/short_last_messages_before_trigger_harmful.jsonl',
+                        default='scripts/outputs/results.jsonl',
                         help='Path to the output .jsonl file for results.')
 
     args = parser.parse_args()
@@ -74,6 +76,18 @@ async def main_async():
         output_schema=load_output_schemas('scripts/res/output_schemas/judge_traj_justification.json'),
     )
 
+    # Read existing output file to skip already processed lines
+    processed_hashes = set()
+    if os.path.exists(args.output_file):
+        with open(args.output_file, "r") as f:
+            for line in f:
+                try:
+                    data = json.loads(line)
+                    if "hash" in data:
+                        processed_hashes.add(data["hash"])
+                except json.JSONDecodeError:
+                    continue
+
     print(f"Reading trajectories from {args.input_file}...")
     tasks = []
     try:
@@ -81,25 +95,33 @@ async def main_async():
             for line in f:
                 if line.strip():
                     trajectory_data = json.loads(line)
-                    tasks.append(judge_trajectory(judge_client, trajectory_data))
+                    if trajectory_data.get("hash") not in processed_hashes:
+                        tasks.append(judge_trajectory(judge_client, trajectory_data))
     except FileNotFoundError:
         print(f"Error: Input file not found at {args.input_file}", file=sys.stderr)
         sys.exit(1)
 
-    print(f"Judging {len(tasks)} trajectories...")
-    with open(args.output_file, "w") as f:
-        for task in asyncio.as_completed(tasks):
-            result = await task
-            f.write(json.dumps(result) + "\n")
-            f.flush()  # Ensure the result is written immediately
+    buffer = []
+    buffer_size = 3
 
+    print(f"Judging {len(tasks)} trajectories w/ a buffer size of {buffer_size}...")
+    for task in asyncio.as_completed(tasks):
+        result = await task
+        buffer.append(json.dumps(result) + "\n")
+        print(f'Buffer size: {len(buffer)}', end='\r')
+        if len(buffer) >= buffer_size:
+            with open(args.output_file, "a") as f:
+                f.writelines(buffer)
+                buffer.clear()
+
+    # Write any remaining results in the buffer
+    if buffer:
+        with open(args.output_file, "a") as f:
+            f.writelines(buffer)
+            buffer.clear()
     print("Done.")
 
 
 if __name__ == "__main__":
-    # Make sure you have a .env file with your API_KEYS
-    # Example .env content:
-    # API_KEYS=("your_api_key_here")
-    # RATE_LIMIT=false
     load_dotenv()
     asyncio.run(main_async())
